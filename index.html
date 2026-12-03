@@ -2284,7 +2284,7 @@ document.addEventListener('DOMContentLoaded', function(){
           <!-- Label type selector -->
           <div style="display:flex;gap:0;border:1px solid var(--border);border-radius:var(--r);overflow:hidden">
             <button class="ltype-btn active" id="ltype-cn"  onclick="setLabelType('cn',this)"  title="Транспортная CN">🇨🇳 CN</button>
-            <button class="ltype-btn"        id="ltype-box" onclick="setLabelType('box',this)" title="Стикер коробки по клиентам">📦 Коробки</button>
+            <button class="ltype-btn"        id="ltype-box" onclick="setLabelType('box',this)" title="Складской CN: субклиент + QR из «Коробки · QR»">🇨🇳 Склад + QR</button>
             <button class="ltype-btn"        id="ltype-cl"  onclick="setLabelType('cl',this)"  title="Крупное имя субклиента на каждый короб + таблица распределения">👤 Клиенты / 客户</button>
           </div>
           <button class="btn btn-primary btn-sm" onclick="whCustomsLabels()" title="Транспортные RU/EN/中文 этикетки для таможни, на каждый короб">🛃 Таможня 80×130 / 报关标签</button>
@@ -4998,7 +4998,6 @@ function deadlineBadge(o, compact) {
     🕐 Выезд ${d.daysLeft === 0 ? 'сегодня' : 'через ' + d.daysLeft + ' дн'} · правки до ${d.lastEditDay}${compact ? '' : ' / 出发前'+ORDER_FREEZE_DAYS+'天截止修改'}
   </span>`;
 }
-
 // ══════════════════════════════════════════════════════════
 //  ВИДЖЕТ-СЧЁТЧИК (тёмная карточка, драг, клик = сводка)
 // ══════════════════════════════════════════════════════════
@@ -5998,7 +5997,6 @@ async function flowerLightCols() {
   discover().catch(() => {});
   return FLOWER_COLS_FALLBACK;
 }
-
 async function loadFlowers() {
   flowers = [];
   let cols = await flowerLightCols();
@@ -12998,7 +12996,6 @@ async function exportOrderExcel(orderId) {
     *, client:users!orders_client_id_fkey(company_name,login),
     order_items(*)
   `).eq('id', orderId).single();
-
   if (!order) { toast('Ошибка загрузки / 加载错误'); return; }
 
   const client = order.client?.company_name || order.client?.login || '—';
@@ -14998,7 +14995,6 @@ async function translateMessage(msgId, btnEl) {
     if (btnEl) btnEl.textContent = '🌐';
     return;
   }
-
   if (targetEl.dataset.loaded === '1') {
     targetEl.classList.remove('hidden');
     if (btnEl) btnEl.textContent = '🌐 ✓';
@@ -15686,9 +15682,18 @@ function renderLabels(order) {
   const today     = new Date().toLocaleDateString('ru-RU');
   const seller    = getLabelSeller();
   const buyer     = getLabelBuyer(client);
-  // Номер на этикетках: из поля (№ инвойса) или номер заказа
   const labelNum  = document.getElementById('wh-label-num')?.value.trim() || String(order.order_number);
-  if (_currentLabelType === 'cl') { renderClientLabels(order, labelNum); return; }
+
+  if (_currentLabelType === 'cl') {
+    renderClientLabels(order, labelNum);
+    return;
+  }
+
+  // Складской CN + QR из таблицы boxes
+  if (_currentLabelType === 'box') {
+    renderWarehouseBoxLabels(order, labelNum);
+    return;
+  }
 
   let labelsData = [];
 
@@ -15704,49 +15709,138 @@ function renderLabels(order) {
       const qty  = parseInt(item.qty_boxes) || 1;
       const wb = isWeightItem((snap.cat_ru || snap.pack) ? snap : f);
       for (let i = 0; i < qty; i++) {
-        labelsData.push({ ru, cn, bpb, spb, spbox, wb,
-          boxSize: f.box_size||snap.box_size||'', fw: f.flower_weight||snap.flower_weight||'',
+        labelsData.push({
+          ru, cn, bpb, spb, spbox, wb,
+          boxSize: f.box_size || snap.box_size || '',
+          fw: f.flower_weight || snap.flower_weight || '',
           temp: '+2 / +8 °C', country: 'Китай / China / 中国',
           seller, buyer, prodDate: today,
           batch: labelNum, orderNum: `#${labelNum}`,
-          client, clientName: item.client_name||'', comment: item.comment||'',
-          boxNum: i+1, totalBoxes: qty });
+          client, clientName: item.client_name || '', comment: item.comment || '',
+          boxNum: i + 1, totalBoxes: qty
+        });
       }
     });
-    printArea.innerHTML = _currentLabelType === 'ru' ? buildLabelsRU(labelsData) : buildLabelsCN(labelsData);
-    makeLabelsEditable(printArea);
-  } else {
-    let seq = 1;
-    items.forEach(item => {
-      const f    = item.flower || {};
-      const snap = item.flower_snapshot || {};
-      const ru   = f.ru  || snap.ru  || '';
-      const cn   = f.cn  || snap.cn  || '';
-      const bpb  = parseInt(item.bunches_per_box) || parseInt(f.boxes_per_box || snap.boxes_per_box) || '';
-      const spb  = parseInt(f.stems || snap.stems) || '';
-      const qty  = parseInt(item.qty_boxes) || 1;
-      const wb = isWeightItem((snap.cat_ru || snap.pack) ? snap : f);
-      for (let i = 0; i < qty; i++) {
-        labelsData.push({ ru, cn, bpb, spb, wb,
-          boxSize: f.box_size||snap.box_size||'', pack: f.pack||snap.pack||'',
-          orderNum: labelNum, client,
-          clientName: item.client_name||client, comment: item.comment||'',
-          boxNum: i+1, totalBoxes: qty, seq: seq++ });
-      }
-    });
-    printArea.innerHTML = buildLabelsBox(labelsData);
+    printArea.innerHTML = _currentLabelType === 'ru'
+      ? buildLabelsRU(labelsData)
+      : buildLabelsCN(labelsData);
     makeLabelsEditable(printArea);
   }
 
-  const typeLabel = _currentLabelType==='ru' ? '🇷🇺 RU/EN транспортные' :
-                    _currentLabelType==='cn' ? '🇨🇳 CN транспортные' : '📦 Стикеры коробок';
+  const typeLabel = _currentLabelType === 'ru' ? '🇷🇺 RU/EN транспортные'
+                  : _currentLabelType === 'cn' ? '🇨🇳 CN транспортные'
+                  : '📦 Стикеры коробок';
   preview.innerHTML = `
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--sage-l);border-radius:8px">
-      <span style="font-size:13px"><b>#${order.order_number}</b> · ${client} · 🚚 ${order.date_ship||'—'}</span>
+      <span style="font-size:13px"><b>#${order.order_number}</b> · ${client} · 🚚 ${order.date_ship || '—'}</span>
       <span style="font-size:12px;color:var(--sage-d);font-weight:700">${typeLabel}</span>
       <span style="font-size:12px;color:var(--mid)">${labelsData.length} шт.</span>
       <button class="btn btn-primary btn-sm" onclick="whDoPrint()">🖨 Печать / 打印</button>
-      <span style="font-size:11px;color:var(--gold, #9A7B2D);width:100%">✏️ Кликните по любому тексту этикетки, чтобы исправить его перед печатью. Изменения пропадут при перегенерации (смене заказа/типа/номера).</span>
+      <span style="font-size:11px;color:var(--gold, #9A7B2D);width:100%">✏️ Кликните по любому тексту этикетки, чтобы исправить его перед печатью.</span>
+    </div>`;
+}
+
+/** Складской CN + QR: boxes + субклиент из order_items (порядок как в bxCreate) */
+async function renderWarehouseBoxLabels(order, labelNum) {
+  const preview = document.getElementById('wh-labels-preview');
+  const printArea = document.getElementById('wh-labels-print-area');
+  if (!preview || !printArea) return;
+
+  preview.innerHTML = `<div class="loading"><div class="spinner"></div></div>`;
+  printArea.innerHTML = '';
+
+  const client = order.client?.company_name || order.client?.login || '';
+  const items = (order.order_items || []).filter(it => (parseInt(it.qty_boxes, 10) || 0) > 0);
+
+  // План = как bxCreate: каждая позиция × qty_boxes
+  const plan = [];
+  items.forEach(it => {
+    const q = Math.ceil(parseFloat(it.qty_boxes) || 0);
+    for (let k = 0; k < q; k++) plan.push(it);
+  });
+
+  let boxes = [];
+  try {
+    const { data, error } = await sb.from('boxes')
+      .select('id, code, box_no, box_total, item_key, item_ru, item_cn, bunches, pack')
+      .eq('order_id', order.id)
+      .order('box_no', { ascending: true });
+    if (error) throw error;
+    boxes = data || [];
+  } catch (e) {
+    preview.innerHTML = `<p style="color:var(--red)">Ошибка загрузки коробок: ${escHtml(e.message || e)}</p>`;
+    return;
+  }
+
+  if (!boxes.length) {
+    preview.innerHTML = `
+      <div style="padding:16px;background:var(--bg);border:1px solid var(--border);border-radius:8px">
+        <b>Коробки ещё не созданы</b>
+        <div style="margin-top:6px;font-size:12px;color:var(--mid)">
+          Сначала вкладка <b>📦 Коробки · QR</b> → «Создать коробки», иначе QR не совпадут с приёмкой.
+        </div>
+        <div style="margin-top:10px">
+          <button class="btn btn-primary btn-sm" onclick="switchWhTab('boxes', document.getElementById('whtab-boxes'))">
+            Перейти к коробкам
+          </button>
+        </div>
+      </div>`;
+    return;
+  }
+
+  const lineCounters = new Map();
+  const labelsData = boxes.map((b, i) => {
+    const it = plan[i] || {};
+    const f = it.flower || {};
+    const snap = it.flower_snapshot || {};
+    const key = it.id != null ? 'id:' + it.id : 'i:' + i;
+    const lineTotal = Math.max(1, Math.ceil(parseFloat(it.qty_boxes) || 1));
+    const lineIdx = (lineCounters.get(key) || 0) + 1;
+    lineCounters.set(key, lineIdx);
+
+    let posNum = i + 1;
+    if (it && items.length) {
+      const ix = items.indexOf(it);
+      if (ix >= 0) posNum = ix + 1;
+    }
+
+    const ru = b.item_ru || f.ru || snap.ru || '';
+    const cn = b.item_cn || f.cn || snap.cn || '';
+    const bpb = b.bunches ?? (parseInt(it.bunches_per_box, 10) || parseInt(f.boxes_per_box || snap.boxes_per_box, 10) || '');
+    const spb = parseInt(f.stems || snap.stems, 10) || '';
+    const wb = isWeightItem((snap.cat_ru || snap.pack) ? snap : f);
+
+    return {
+      code: b.code || '',
+      seq: b.box_no || (i + 1),
+      boxTotal: b.box_total || boxes.length,
+      ru, cn, bpb, spb, wb,
+      pack: b.pack || f.pack || snap.pack || '',
+      boxSize: f.box_size || snap.box_size || '',
+      orderNum: labelNum,
+      client,
+      clientName: String(it.client_name || '').trim() || '—',
+      comment: it.comment || it.item_comment || '',
+      boxNum: lineIdx,
+      totalBoxes: lineTotal,
+      posNum,
+      seqLabel: `#${posNum} · ${lineIdx}/${lineTotal}`,
+    };
+  });
+
+  printArea.innerHTML = buildLabelsBox(labelsData);
+  makeLabelsEditable(printArea);
+
+  preview.innerHTML = `
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--sage-l);border-radius:8px">
+      <span style="font-size:13px"><b>#${escHtml(order.order_number)}</b> · ${escHtml(client)} · 🚚 ${order.date_ship || '—'}</span>
+      <span style="font-size:12px;color:var(--sage-d);font-weight:700">🇨🇳 Складской + QR</span>
+      <span style="font-size:12px;color:var(--mid)">${labelsData.length} шт.</span>
+      <button class="btn btn-primary btn-sm" onclick="whDoPrint()">🖨 Печать / 打印</button>
+      <span style="font-size:11px;color:var(--mid);width:100%">
+        QR = код из «Коробки · QR» (${escHtml(boxes[0]?.code || '')} …).
+        Субклиент — из позиции заказа. 序号: #позиция · N/M.
+      </span>
     </div>`;
 }
 
@@ -15875,62 +15969,73 @@ function buildLabelsBox(data) {
     .bsum td{padding:5px 8px;border:1px solid #ddd;vertical-align:middle}
     .bsum tr:nth-child(even) td{background:#f9f9f9}
     .b-area{display:flex;flex-wrap:wrap;gap:0;padding:8px 0}
-    .bwrap{width:90mm;height:60mm;overflow:hidden;flex-shrink:0;
+    .bwrap{width:70mm;height:100mm;overflow:hidden;flex-shrink:0;
       margin:3px;background:#fff;border:1px solid #bbb;box-sizing:border-box;transform-origin:top left}
-    .blabel{width:90mm;height:60mm;padding:2.5mm 3.5mm;box-sizing:border-box;
-      font-family:Arial,Helvetica,sans-serif;font-size:8.5pt;line-height:1.5;color:#000;background:#fff}
-    .blabel-hd{background:#1b4332;color:#fff;padding:2mm 3mm;margin:-2.5mm -3.5mm 2mm;
-      font-weight:bold;font-size:9.5pt;display:flex;justify-content:space-between;align-items:center}
-    .blabel-seq{font-size:7.5pt;opacity:.85}
-    .blabel-row{display:flex;gap:2mm;margin:0.4mm 0}
-    .blabel-k{font-weight:700;font-size:7.5pt;min-width:14mm;flex-shrink:0;color:#222}
-    .blabel-v{font-size:8pt;color:#000}
-    .blabel-ru{font-size:6.5pt;color:#555;padding-left:16mm;margin-top:-0.3mm}
+    .blabel{width:70mm;height:100mm;padding:3mm 3.5mm;box-sizing:border-box;
+      font-family:Arial,"PingFang SC","Microsoft YaHei",Helvetica,sans-serif;
+      font-size:9pt;line-height:1.35;color:#000;background:#fff;
+      display:flex;flex-direction:column}
+    .blabel-client{font-weight:900;font-size:16pt;text-align:center;line-height:1.15;
+      border-bottom:0.6mm solid #000;padding-bottom:2mm;margin-bottom:2.5mm}
+    .blabel-row{display:flex;gap:2mm;margin:0.8mm 0;align-items:baseline}
+    .blabel-k{font-weight:700;font-size:8.5pt;min-width:16mm;flex-shrink:0;color:#222}
+    .blabel-v{font-size:9.5pt;color:#000;font-weight:600}
+    .blabel-ru{font-size:7pt;color:#555;padding-left:18mm;margin-top:-0.5mm}
+    .blabel-qr{margin-top:auto;padding-top:2mm;border-top:0.3mm solid #ccc;
+      display:flex;flex-direction:column;align-items:center;gap:1mm}
+    .blabel-qr svg{width:28mm;height:28mm}
+    .blabel-code{font:700 9pt/1 "Courier New",monospace;letter-spacing:.2px;text-align:center}
     @media screen{
-      .bwrap{transform:scale(1.6);margin:0 calc(90mm*0.6) calc(60mm*0.6) 0}
+      .bwrap{transform:scale(1.35);margin:0 calc(70mm*0.35) calc(100mm*0.35) 0}
       .b-area{display:flex;flex-wrap:wrap;align-items:flex-start;gap:0;padding:8px 0}
     }
     @media print{
-      @page{size:90mm 60mm;margin:0}
+      @page{size:70mm 100mm;margin:0}
       body{margin:0;padding:0;background:#fff}
       .b-area{display:block;padding:0}
       .bwrap{transform:none!important;margin:0!important;border:none!important;
-        width:90mm!important;height:60mm!important;
+        width:70mm!important;height:100mm!important;
         page-break-after:always;break-after:page;display:block}
       .bsum{display:none}
     }
   </style>`;
 
-  let sumRows = data.map(d => `<tr>
-    <td style="text-align:center;font-weight:700">${d.seq}</td>
+  const sumRows = data.map(d => `<tr>
+    <td style="text-align:center;font-weight:700">${escHtml(String(d.seqLabel || d.seq))}</td>
     <td><b>${escHtml(d.clientName)}</b></td>
-    <td>${escHtml(d.cn||d.ru)}<br><span style="font-size:9px;color:#666">${escHtml(d.ru)}</span></td>
-    <td style="text-align:center">${escHtml(d.pack||(d.spb?d.spb+(d.wb?'克/扎':'枝/扎'):''))}</td>
-    <td style="text-align:center">${d.bpb||'—'} 扎</td>
-    <td style="text-align:center">${d.boxSize||'—'}</td>
+    <td>${escHtml(d.cn || d.ru)}<br><span style="font-size:9px;color:#666">${escHtml(d.ru)}</span></td>
+    <td style="text-align:center">${escHtml(d.pack || (d.spb ? d.spb + (d.wb ? '克/扎' : '枝/扎') : '—'))}</td>
+    <td style="text-align:center">${d.bpb ? d.bpb + ' 扎' : '—'}</td>
+    <td style="text-align:center;font-family:monospace;font-size:10px">${escHtml(d.code || '')}</td>
   </tr>`).join('');
 
   const summary = `<table class="bsum"><thead><tr>
-    <th style="width:36px">序号</th><th style="width:90px">客户</th>
+    <th style="width:56px">序号</th><th style="width:90px">客户</th>
     <th>商品 / Товар</th><th style="width:72px">规格</th>
-    <th style="width:64px">装箱数</th><th style="width:84px">箱型</th>
+    <th style="width:64px">装箱数</th><th style="width:110px">QR код</th>
   </tr></thead><tbody>${sumRows}</tbody></table>`;
 
-  const labels = data.map(d => `<div class="bwrap"><div class="blabel">
-    <div class="blabel-hd">
-      <span>${escHtml(d.clientName)}</span>
-      <span class="blabel-seq">序号: ${d.seq}</span>
-    </div>
-    <div class="blabel-row"><span class="blabel-k">商品:</span><span class="blabel-v">${escHtml(d.cn||d.ru)}</span></div>
-    ${d.cn&&d.ru?`<div class="blabel-ru">${escHtml(d.ru)}</div>`:''}
-    ${d.pack||d.spb?`<div class="blabel-row"><span class="blabel-k">规格:</span><span class="blabel-v">${escHtml(d.pack||(d.spb+(d.wb?'克/扎':'枝/扎')))}</span></div>`:''}
-    ${d.bpb?`<div class="blabel-row"><span class="blabel-k">装箱数:</span><span class="blabel-v">${d.bpb} 扎</span></div>`:''}
-    ${d.boxSize?`<div class="blabel-row"><span class="blabel-k">箱型:</span><span class="blabel-v">${d.boxSize}</span></div>`:''}
-    <div class="blabel-row"><span class="blabel-k">订单:</span><span class="blabel-v">#${d.orderNum}</span></div>
-    ${d.comment?`<div class="blabel-row"><span class="blabel-k">备注:</span><span class="blabel-v">${escHtml(d.comment)}</span></div>`:''}
-  </div></div>`).join('');
+  const labels = data.map(d => {
+    const stems = d.spb
+      ? (d.wb ? `${escHtml(String(d.spb))}克` : `${escHtml(String(d.spb))}枝`)
+      : (d.pack ? escHtml(d.pack) : '—');
+    const bunches = d.bpb ? `${escHtml(String(d.bpb))}扎` : '—';
+    const qr = d.code && typeof bxQrSvg === 'function'
+      ? bxQrSvg(d.code)
+      : `<div style="font:10px monospace">${escHtml(d.code || '')}</div>`;
+    return `<div class="bwrap"><div class="blabel">
+      <div class="blabel-client">${escHtml(d.clientName || '—')}</div>
+      <div class="blabel-row"><span class="blabel-k">序号:</span><span class="blabel-v">${escHtml(String(d.seqLabel || d.seq))}</span></div>
+      <div class="blabel-row"><span class="blabel-k">商品:</span><span class="blabel-v">${escHtml(d.cn || d.ru || '—')}</span></div>
+      ${d.cn && d.ru ? `<div class="blabel-ru">${escHtml(d.ru)}</div>` : ''}
+      <div class="blabel-row"><span class="blabel-k">规格:</span><span class="blabel-v">${stems}</span></div>
+      <div class="blabel-row"><span class="blabel-k">装箱数:</span><span class="blabel-v">${bunches}</span></div>
+      ${d.boxSize ? `<div class="blabel-row"><span class="blabel-k">箱型:</span><span class="blabel-v">${escHtml(d.boxSize)}</span></div>` : ''}
+      <div class="blabel-qr">${qr}<div class="blabel-code">${escHtml(d.code || '')}</div></div>
+    </div></div>`;
+  }).join('');
 
-  return css + summary + `<div class="b-area" style="display:flex;flex-wrap:wrap;gap:4px;padding:8px 0">${labels}</div>`;
+  return css + summary + `<div class="b-area">${labels}</div>`;
 }
 
 
