@@ -16087,19 +16087,78 @@ function clFont(name, wMm, max) {
   return Math.max(8, Math.round(Math.min(max, fit) * (_clLbl.scale || 1)));
 }
 function renderClientLabels(order, labelNum) {
+  // async-обёртка: QR из boxes, субклиент и k/N как раньше
+  renderClientLabelsAsync(order, labelNum);
+}
+async function renderClientLabelsAsync(order, labelNum) {
   const preview = document.getElementById('wh-labels-preview');
   const printArea = document.getElementById('wh-labels-print-area');
+  if (!preview || !printArea) return;
   if (_clLbl.orderId !== order.id) { _clLbl.orderId = order.id; _clLbl.off = new Set(); }
+
   const m = whModelFor(order);
   const [W, H] = CL_SIZES[_clLbl.size] || CL_SIZES['90x60'];
   const small = H < 50;
   const nameMax = _clLbl.mode === 'name' ? Math.round(H * 1.3) : Math.round(H * (small ? 0.6 : 0.8));
-  const labels = [];
-  m.cols.filter(c => !_clLbl.off.has(c)).forEach(c => {
-    const N = Math.round(m.rows.reduce((s, r) => s + (r.by[c] || 0), 0));
-    let k = 0;
-    m.rows.forEach(r => { for (let i = 0; i < Math.round(r.by[c] || 0); i++) labels.push({ c, k: ++k, N, r }); });
+  const qrMm = Math.max(12, Math.min(28, Math.floor(Math.min(W, H) * 0.32)));
+
+  // План как bxCreate + коробки из БД
+  const items = (order.order_items || []).filter(it => (parseInt(it.qty_boxes, 10) || 0) > 0);
+  const plan = [];
+  items.forEach(it => {
+    const q = Math.ceil(parseFloat(it.qty_boxes) || 0);
+    for (let k = 0; k < q; k++) plan.push(it);
   });
+
+  let boxes = [];
+  try {
+    const { data, error } = await sb.from('boxes')
+      .select('id, code, box_no, box_total, item_ru, item_cn')
+      .eq('order_id', order.id)
+      .order('box_no', { ascending: true });
+    if (error) throw error;
+    boxes = data || [];
+  } catch (e) {
+    console.warn('boxes load', e);
+  }
+
+  // Пары: план[i] ↔ boxes[i] (тот же порядок, что QR на складе)
+  const pairs = plan.map((it, i) => {
+    const b = boxes[i] || null;
+    const snap = it.flower_snapshot || {};
+    const f = it.flower || {};
+    return {
+      client: String(it.client_name || '').trim(),
+      cn: b?.item_cn || f.cn || snap.cn || '',
+      ru: b?.item_ru || f.ru || snap.ru || '',
+      code: b?.code || '',
+      boxNo: b?.box_no || (i + 1),
+    };
+  });
+
+  // Итоги по клиенту для k/N
+  const clientTotals = {};
+  pairs.forEach(p => { const c = p.client; clientTotals[c] = (clientTotals[c] || 0) + 1; });
+
+  // Порядок печати: по колонкам матрицы (клиенты), внутри — порядок коробов в заказе
+  const labels = [];
+  const colOrder = m.cols.length ? m.cols : [...new Set(pairs.map(p => p.client))];
+  colOrder.filter(c => !_clLbl.off.has(c)).forEach(c => {
+    const N = clientTotals[c] || 0;
+    let k = 0;
+    pairs.forEach(p => {
+      if (p.client !== c) return;
+      labels.push({
+        c,
+        k: ++k,
+        N,
+        r: { cn: p.cn, ru: p.ru },
+        code: p.code,
+        boxNo: p.boxNo,
+      });
+    });
+  });
+
   const css = `<style>
     .cl-area{display:flex;flex-wrap:wrap;gap:6px;padding:8px 0}
     .clw{width:${W}mm;height:${H}mm;overflow:hidden;flex-shrink:0;background:#fff;border:1px solid #bbb;box-sizing:border-box}
@@ -16111,6 +16170,9 @@ function renderClientLabels(order, labelNum) {
     .cll-k span{font-weight:400;font-size:${small ? 6 : 8}pt}
     .cll-prod{font-size:${small ? 6.5 : 8.5}pt;line-height:1.2;margin-top:${small ? 0.3 : 0.8}mm}
     .cll-prod i{font-style:normal;color:#444;font-size:${small ? 5.5 : 7}pt}
+    .cll-qr{display:flex;flex-direction:column;align-items:center;gap:0.4mm;margin-top:${small ? 0.5 : 1}mm}
+    .cll-qr svg{width:${qrMm}mm;height:${qrMm}mm}
+    .cll-code{font:700 ${small ? 6 : 7.5}pt/1 "Courier New",monospace;letter-spacing:.15px}
     @media screen{.clw{zoom:1.25}}
     @media print{
       @page{size:${W}mm ${H}mm;margin:0}
@@ -16118,20 +16180,37 @@ function renderClientLabels(order, labelNum) {
       .cl-area{display:block;padding:0}
       .clw{zoom:1!important;border:none!important;page-break-after:always;break-after:page;display:block}
     }</style>`;
-  printArea.innerHTML = css + `<div class="cl-area">${labels.map(L => `<div class="clw"><div class="cll">
+
+  printArea.innerHTML = css + `<div class="cl-area">${labels.map(L => {
+    const qr = L.code && typeof bxQrSvg === 'function'
+      ? bxQrSvg(L.code)
+      : (L.code ? `<div style="font:9px monospace">${escHtml(L.code)}</div>` : '');
+    return `<div class="clw"><div class="cll">
       <div class="cll-top"><span>#${escHtml(labelNum)}</span><span>${escHtml(order.date_ship || '')}</span></div>
       <div class="cll-name" style="font-size:${clFont(clName(L.c), W, nameMax)}pt">${escHtml(clName(L.c))}</div>
       <div class="cll-k">${L.k} / ${L.N} <span>箱 · короб</span></div>
       ${_clLbl.mode === 'full' ? `<div class="cll-prod"><b>${escHtml(L.r.cn || L.r.ru)}</b>${L.r.cn ? `<br><i>${escHtml(L.r.ru)}</i>` : ''}</div>` : ''}
-    </div></div>`).join('')}</div>`;
+      ${qr ? `<div class="cll-qr">${qr}<div class="cll-code">${escHtml(L.code)}</div></div>` : ''}
+    </div></div>`;
+  }).join('')}</div>`;
   makeLabelsEditable(printArea);
 
   const seg = (key, val, label) => `<button class="ltype-btn ${_clLbl[key] === val ? 'active' : ''}" onclick="_clLbl.${key}='${val}';renderLabels(_currentLabelOrder)">${label}</button>`;
   const client = order.client?.company_name || order.client?.login || '';
+  const qrOk = boxes.length > 0;
+  let qrWarn;
+  if (!qrOk) {
+    qrWarn = `<span style="font-size:11px;color:var(--red);width:100%">⚠️ Коробки не созданы — QR нет. Сначала «Коробки · QR» → создать коробки, затем обновите этикетки.</span>`;
+  } else if (boxes.length !== plan.length) {
+    qrWarn = `<span style="font-size:11px;color:#9A7B2D;width:100%">⚠️ Коробок в БД: ${boxes.length}, по позициям: ${plan.length}. Пересоздайте коробки, если меняли заказ.</span>`;
+  } else {
+    qrWarn = `<span style="font-size:11px;color:var(--mid);width:100%">QR = код короба из «Коробки · QR» (как при приёмке). Имя клиента крупно, 5 / 18 — номер короба этого клиента.</span>`;
+  }
+
   preview.innerHTML = `
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;background:var(--sage-l);border-radius:8px;margin-bottom:10px">
       <span style="font-size:13px"><b>#${escHtml(order.order_number)}</b> · ${escHtml(client)} · 🚚 ${order.date_ship || '—'}</span>
-      <span style="font-size:12px;color:var(--sage-d);font-weight:700">👤 Стикеры клиентов / 客户标签</span>
+      <span style="font-size:12px;color:var(--sage-d);font-weight:700">👤 Стикеры клиентов + QR / 客户标签</span>
       <div class="mx-seg" title="Размер стикера">${Object.keys(CL_SIZES).map(k => seg('size', k, k.replace('x', '×'))).join('')}</div>
       <div class="mx-seg">${seg('mode', 'full', 'Клиент + товар / 客户+商品')}${seg('mode', 'name', 'Только клиент / 仅客户')}</div>
       <div class="mx-seg" title="Размер шрифта имени клиента / 字号">
@@ -16141,7 +16220,7 @@ function renderClientLabels(order, labelNum) {
       </div>
       <span style="font-size:12px;color:var(--mid)"><b>${labels.length}</b> шт.</span>
       <button class="btn btn-primary btn-sm" onclick="whDoPrint()" ${labels.length ? '' : 'disabled'}>🖨 Печать / 打印</button>
-      <span style="font-size:11px;color:var(--mid);width:100%">На каждом стикере — имя клиента крупно и номер короба этого клиента (5 / 18 = пятый из 18). Галочками выберите, кого печатать; 🖨 под именем — только этот клиент. / 勾选要打印的客户</span>
+      ${qrWarn}
     </div>
     ${m.cols.length ? mxStaticTable(m, { pick: true, maxH: '45vh' }) : '<div style="color:var(--mid);font-size:12px">В заказе нет разбивки по клиентам / 本订单没有子客户</div>'}`;
 }
